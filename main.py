@@ -8,13 +8,17 @@ import json
 import aiohttp
 import numexpr as ne
 from langchain.messages import SystemMessage, HumanMessage, AIMessage
+import math
 
-MODEL = "gemini-3-flash-preview"
-GOOGLE_API_KEY = "AIzaSyCpaOWklqd4D7ebq4W8unAoyJRKuY0Y3aU"
-SATELLITE_URI = "wss://neonhealth.software/agent-puzzle/challenge"
-NEON_CODE = "6af4d86e1b231c25"
-MODEL = "gemini-3.1-flash-lite-preview"
-NEON_CODE = "6af4d86e1b231c25"
+import os
+from dotenv import load_dotenv
+
+load_dotenv()  # load variables from .env file
+
+MODEL = os.getenv("MODEL", "gemini-3-flash-preview")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+SATELLITE_URI = os.getenv("SATELLITE_URI", "")
+NEON_CODE = os.getenv("NEON_CODE", "")
 RESUME_TEXT = """
 ## Resume Summary: Harry Ahmad
 **Senior Lead Software Engineer**
@@ -129,7 +133,9 @@ def calculator(expression: str) -> str:
     Evaluates a mathematical expression string and returns the result.
     Uses safe eval with math functions for accurate integer arithmetic.
     """
-    import math
+
+    print(f"Expression : {expression}")
+    
     try:
         # Use eval with math module for accurate calculations
         allowed_names = {
@@ -255,13 +261,14 @@ async def communicate():
     agent = create_agent(
     model=llm,
     tools=[calculator,wikipedia_archive_search],
-    system_prompt=SYSTEM_PROMPT,
+    system_prompt=SYSTEM_PROMPT
     )
 
-   
+    # Initialize conversation memory
+    conversation_history = []
     
     async with websockets.connect(SATELLITE_URI) as websocket:
-        print("🟢 CO-PILOT ONLINE (SIMPLE LANGCHAIN MODE)")
+        print("🟢 CO-PILOT ONLINE (")
 
         while True:
             try:
@@ -269,16 +276,19 @@ async def communicate():
                 clean_text = reconstruct_signal(raw_signal)
                 print(f"📡 NEON: {clean_text}")
 
-                # Create the prompt - we only send the LATEST message to keep it fast
-                messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=clean_text)]
+                # Add the new human message to conversation history
+                conversation_history.append(HumanMessage(content=clean_text))
                 
-                # First LLM Call
-                response = agent.invoke({"messages":messages})
+                # First LLM Call with full conversation history
+                response = agent.invoke({"messages": conversation_history})
                 
                 content = response["messages"][-1].content[0]["text"]
                 
                 # Extract and format response
                 final_payload = sanitize(content)
+
+                # Add the AI response to conversation history
+                conversation_history.append(AIMessage(content=content))
 
                 await websocket.send(final_payload)
                 print(f"📤 SENT: {final_payload}")
