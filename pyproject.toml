@@ -10,4 +10,6 @@ dependencies = [
     "langchain[google,googleai]>=1.2.14",
     "requests>=2.33.1",
     "websockets>=16.0",
+    "aiohttp>=3.9.0",
+    "numexpr>=2.8.0",
 ]

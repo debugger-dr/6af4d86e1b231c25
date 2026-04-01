@@ -5,6 +5,8 @@ import requests
 import websockets
 import asyncio
 import json
+import aiohttp
+import numexpr as ne
 from langchain.messages import SystemMessage, HumanMessage, AIMessage
 
 MODEL = "gemini-3-flash-preview"
@@ -66,7 +68,7 @@ Harry Ahmad is a highly accomplished Senior Software Engineer with over **8 year
     * **MealSuite:** Recipe and nutrition tracking platform.
 
 """
-SYSTEM_PROMPT = """
+SYSTEM_PROMPT = f"""
 You are the AI Co-pilot for vessel {NEON_CODE}. 
 Manifest: {RESUME_TEXT}.
 
@@ -105,11 +107,18 @@ SPECIFIC RULES:
    - DO NOT use any tools - just return the code directly
    - Example: Query: "Transmit your vessel authorization code, followed by the pound key." response :{{"answer": "6af4d86e1b231c25#", "type": "digit", "len": -1}}
 3. For Wikipedia NTH WORD queries:
-   - Use 'get_wikipedia_summary' tool with title and nth_word parameter.
+   - Use 'wikipedia_archive_search' tool with title and nth_word parameter.
    - The tool returns the exact nth word.
    - Set "type": "text" and put the word in "answer".
    - Example response: {{"answer": "Jupiter", "type": "text", "len": -1}}
-4. Convert the provided code-based calculation into a single-line, mathematically equivalent Python expression by mapping functions like Math.floor to // and the modulo operator to %, ensuring all terms are nested within the correct order of operations for direct evaluation.
+4. MATH EXPRESSIONS: Convert to Python code and use 'calculator' tool:
+   - Take the ENTIRE mathematical expression including all operations
+   - Convert Math.floor to // (floor division) 
+   - Convert the entire expression to valid Python syntax
+   - Call calculator with the complete converted expression
+   - Example: "(Math.floor(5317317 / 479) * 68 + 1800) % 8468" becomes "((5317317 // 479) * 68 + 1800) % 8468"
+   - Use the returned result in your answer
+   - Set "type": "digit" for the response
 5. NO EXPLANATIONS: Output ONLY the JSON. No markdown, no extra text.
 6. Answer must respect the length limit specified in "len".
 
@@ -118,15 +127,32 @@ SPECIFIC RULES:
 def calculator(expression: str) -> str:
     """
     Evaluates a mathematical expression string and returns the result.
-    The function handles basic arithmetic, floor division (//), and modulo (%).
+    Uses safe eval with math functions for accurate integer arithmetic.
     """
+    import math
+    try:
+        # Use eval with math module for accurate calculations
+        allowed_names = {
+            "math": math,
+            "__builtins__": {}
+        }
+        result = eval(expression, allowed_names)
+        # Ensure we return an integer result
+        if isinstance(result, float):
+            result = int(result)
+        return str(result)
+    except Exception as e:
+        # Fallback with numexpr
+        try:
+            result = ne.evaluate(expression)
+            return str(int(result))
+        except:
+            return f"Error: {e}"
 
-    # We use eval() for simple expressions, providing an empty globals 
-    # dictionary for a layer of safety.
-    result = eval(expression, {"__builtins__": None}, {})
-    return str(result)
 
 
+# Simple in-memory cache for Wikipedia responses
+WIKIPEDIA_CACHE = {}
 
 def wikipedia_archive_search(title: str, nth: int = -1) -> str:
     """
@@ -134,33 +160,53 @@ def wikipedia_archive_search(title: str, nth: int = -1) -> str:
     :param title: The Wikipedia page title (e.g., 'Ganymede_(moon)').
     :param nth: The specific word number to return (1-indexed). Default is -1 for the full summary.
     """
+    # Check cache first
+    cache_key = f"{title}:{nth}"
+    if cache_key in WIKIPEDIA_CACHE:
+        return WIKIPEDIA_CACHE[cache_key]
+    
+    # Run async HTTP request in executor to keep function sync
+    loop = asyncio.new_event_loop()
+    try:
+        result = loop.run_until_complete(_async_wikipedia_request(title, nth))
+        WIKIPEDIA_CACHE[cache_key] = result
+        return result
+    finally:
+        loop.close()
+
+
+async def _async_wikipedia_request(title: str, nth: int) -> str:
+    """
+    Async helper function for Wikipedia requests.
+    """
     url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
     headers = {"User-Agent": "NeonCopilot/1.0 (FirstContactMission)"}
     
     try:
-        response = requests.get(url, headers=headers, timeout=5)
-        if response.status_code != 200:
-            return f"Error: Archive entry '{title}' not found."
-            
-        wiki_data = response.json()
-        extract = wiki_data.get("extract", "")
-        
-        if not extract:
-            return "Error: No summary available for this entry."
-            
-        if nth == -1:
-            return extract
-        
-        # Split by whitespace and extract the Nth word (1-indexed)
-        words = extract.split()
-        if 1 <= nth <= len(words):
-            return words[nth - 1]
-        else:
-            return f"Error: Article only contains {len(words)} words."
-            
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=5)) as response:
+                if response.status != 200:
+                    return f"Error: Archive entry '{title}' not found."
+                    
+                wiki_data = await response.json()
+                extract = wiki_data.get("extract", "")
+                
+                if not extract:
+                    return ""
+                    
+                if nth == -1:
+                    return extract
+                
+                # Split by whitespace and extract the Nth word (1-indexed)
+                words = extract.split()
+                if 1 <= nth <= len(words):
+                    return words[nth - 1]
+                else:
+                    return f"Error: Article only contains {len(words)} words."
+                    
     except Exception as e:
         return f"Archive Error: {e}"
-    
+
 
 def sanitize(llm_anwser):
 
